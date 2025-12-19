@@ -12,6 +12,12 @@ class ReceiveDataController extends Controller
 {
 
     private const ALLOWED_KEYS = [
+
+        'MH_Power_Consumption',
+        'CT_Power_Consumption',
+        'LT_Power_Consumption',
+        'AH_Power_Consumption',
+
         // MH
         'MH_Drive_status',
         'MH_Output_frequency',

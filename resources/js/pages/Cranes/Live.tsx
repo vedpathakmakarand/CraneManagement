@@ -4,7 +4,8 @@ import type { BreadcrumbItem } from '@/types';
 import { Head } from '@inertiajs/react';
 import axios from 'axios';
 import { Activity, Bolt, Cpu, FileWarningIcon, Gauge, Thermometer, Zap } from 'lucide-react';
-import { JSX, useEffect, useRef, useState } from 'react';
+import { JSX, useEffect, useMemo, useRef, useState } from 'react';
+import { Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 
 type Crane = { id: number; name: string; identifier?: string };
 
@@ -93,6 +94,86 @@ export default function CraneLive({ crane }: Props) {
         },
     ];
 
+    /**
+     * Simplified: only read *_Power_Consumption values (kWh) from API.
+     * Drives: MH, CT, LT, AH
+     * Returns metrics and totalEnergyKwh
+     */
+    function useDriveMetrics(data: Record<string, any>) {
+        return useMemo(() => {
+            const drives = ['MH', 'CT', 'LT', 'AH'];
+
+            const metrics: {
+                [drive: string]: {
+                    energyKwh: number;
+                };
+            } = {};
+
+            let totalEnergy = 0;
+
+            drives.forEach((d) => {
+                const key = `${d}_Power_Consumption`;
+                const val = data?.[key];
+
+                const energy = val === undefined || val === null || val === '' ? 0 : Number(val);
+                const energyNum = Number.isFinite(energy) ? energy : 0;
+
+                metrics[d] = { energyKwh: energyNum };
+                totalEnergy += energyNum;
+            });
+
+            const utilization = drives.map((d) => ({
+                drive: d,
+                energyKwh: metrics[d].energyKwh,
+                percent: totalEnergy > 0 ? (metrics[d].energyKwh / totalEnergy) * 100 : 0,
+            }));
+
+            return {
+                metrics,
+                utilization,
+                totalEnergyKwh: Number(totalEnergy.toFixed(4)),
+            };
+        }, [data]);
+    }
+
+    /** small Pie SVG component:
+     * slices: array of {label, value, color}
+     */
+    function SimplePie({ slices, size = 260 }: { slices: { label: string; value: number; color: string }[]; size?: number }) {
+        const radius = size / 2;
+        const circumference = radius * 2 * Math.PI;
+        const viewBox = `0 0 ${size} ${size}`;
+        const total = slices.reduce((s, x) => s + x.value, 0) || 1;
+
+        let offset = 0;
+
+        return (
+            <svg width={size} height={size} viewBox={viewBox} role="img" aria-label="pie">
+                {slices.map((s, idx) => {
+                    const fraction = s.value / total;
+                    const strokeDasharray = `${fraction * circumference} ${circumference}`;
+                    const strokeDashoffset = -offset;
+                    offset += fraction * circumference;
+                    return (
+                        <g key={idx} transform={`translate(${radius}, ${radius})`}>
+                            <circle
+                                r={radius * 0.9}
+                                cx={0}
+                                cy={0}
+                                fill="none"
+                                stroke={s.color}
+                                strokeWidth={radius * 1.8}
+                                strokeDasharray={strokeDasharray}
+                                strokeDashoffset={strokeDashoffset}
+                                style={{ transition: 'stroke-dasharray 300ms ease, stroke-dashoffset 300ms ease' }}
+                            />
+                        </g>
+                    );
+                })}
+            </svg>
+        );
+    }
+
     return (
         <AppLayout breadcrumbs={breadcrumbs}>
             <Head title={`${crane.name} Live`} />
@@ -109,6 +190,118 @@ export default function CraneLive({ crane }: Props) {
                     )}
                 </div>
                 <br></br>
+
+                {/* ---------- Top Widgets Row ---------- */}
+                <div className="my-6 grid grid-cols-1 gap-4 md:grid-cols-3">
+                    {/* Left: Energy Share Pie */}
+                    {/* Left: Energy Share Pie (Recharts) */}
+                    <div className="rounded border bg-gray-50 p-4 shadow-sm">
+                        <h3 className="mb-3 text-center text-sm font-bold">MOTION WISE UTILIZATION</h3>
+
+                        {(() => {
+                            const { utilization } = useDriveMetrics(data);
+
+                            // transform to recharts data
+                            const chartData = utilization.map((u) => ({
+                                name: u.drive,
+                                value: Number(u.energyKwh || 0),
+                                percent: Number(u.percent || 0),
+                            }));
+
+                            const colors: Record<string, string> = { MH: '#2b6cb0', CT: '#f97316', LT: '#9ca3af', AH: '#f59e0b' };
+                            const cells = chartData.map((d) => colors[d.name as keyof typeof colors] || '#333');
+
+                            return (
+                                <div className="flex items-center justify-center">
+                                    {/* square container to keep pie round */}
+                                    <div className="h-56 w-56">
+                                        <ResponsiveContainer width="100%" height="100%">
+                                            <PieChart>
+                                                <Pie
+                                                    data={chartData}
+                                                    dataKey="value"
+                                                    nameKey="name"
+                                                    cx="50%"
+                                                    cy="50%"
+                                                    outerRadius={80}
+                                                    innerRadius={36}
+                                                    labelLine={false}
+                                                    label={({ name, percent }) => `${name} ${(percent * 100).toFixed(1)}%`}
+                                                >
+                                                    {chartData.map((entry, index) => (
+                                                        <Cell key={`cell-${index}`} fill={cells[index]} />
+                                                    ))}
+                                                </Pie>
+
+                                                <Tooltip formatter={(value: number) => `${Number(value).toFixed(2)} kWh`} />
+
+                                                {/* right-side legend */}
+                                                {/* <Legend
+                                                    layout="vertical"
+                                                    verticalAlign="middle"
+                                                    align="right"
+                                                    iconType="circle"
+                                                    wrapperStyle={{ right: -10, top: 20 }}
+                                                /> */}
+                                            </PieChart>
+                                        </ResponsiveContainer>
+                                    </div>
+
+                                    {/* Desktop legend & percentages (optional, hidden on small screens) */}
+                                    <div className="ml-4 hidden md:block">
+                                        <ul className="space-y-2 text-sm">
+                                            {utilization.map((u) => (
+                                                <li key={u.drive} className="flex items-center gap-3">
+                                                    <span
+                                                        className="h-3 w-3 rounded-sm"
+                                                        style={{ background: colors[u.drive as keyof typeof colors] }}
+                                                    />
+                                                    <span className="w-10 font-medium">{u.drive}</span>
+                                                    <span className="text-gray-600">{u.percent.toFixed(1)}%</span>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                </div>
+                            );
+                        })()}
+                    </div>
+
+                    {/* Middle: Total Power Consumption */}
+                    <div className="flex flex-col items-center justify-center rounded border bg-gray-50 p-6 shadow-sm">
+                        <h3 className="mb-3 text-center text-sm font-bold">TOTAL POWER CONSUMPTION</h3>
+                        {(() => {
+                            const { totalEnergyKwh } = useDriveMetrics(data);
+                            return (
+                                <div className="text-center">
+                                    <div className="text-4xl font-extrabold text-green-600 md:text-6xl">
+                                        {totalEnergyKwh.toFixed(2)}
+                                        <span className="text-lg">kWh</span>
+                                    </div>
+                                </div>
+                            );
+                        })()}
+                    </div>
+
+                    {/* Right: Drive Wise Power Consumption */}
+                    <div className="rounded border bg-gray-50 p-4 shadow-sm">
+                        <h3 className="mb-3 text-center text-sm font-bold">DRIVE WISE POWER CONSUMPTION</h3>
+                        <div className="mt-2 space-y-3">
+                            {(() => {
+                                const { utilization } = useDriveMetrics(data);
+                                return utilization.map((u) => (
+                                    <div key={u.drive} className="flex items-center justify-between">
+                                        <div className="font-medium">{u.drive}</div>
+                                        <div className="font-semibold text-green-600">{u.energyKwh.toFixed(2)}kWh</div>
+                                    </div>
+                                ));
+                            })()}
+                        </div>
+                    </div>
+                </div>
+                {/* ---------- End Top Widgets Row ---------- */}
+
+                {/* ---------- Device Groups ---------- */}
                 <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-4">
                     {groups.map((group) => (
                         <div key={group} className="rounded-2xl border border-blue-100 bg-white p-4 shadow-md">
