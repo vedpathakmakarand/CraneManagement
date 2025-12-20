@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use App\Models\Crane;
 use App\Models\CraneHistory;
+use App\Models\CraneFault;
 
 class ReceiveDataController extends Controller
 {
@@ -111,34 +112,121 @@ class ReceiveDataController extends Controller
             ], 404);
         }
 
-        // 2. Remove identifiers from payload
-        // $payload = $request->except(['crane_id', 'crane_identifier']);
+        // 2. Filter payload
         $payload = collect($request->except(['crane_id', 'crane_identifier']))
             ->only(self::ALLOWED_KEYS)
             ->toArray();
 
-        // 3. Build cache value
         $now = now();
-        $cacheValue = [
+
+        /*
+        |--------------------------------------------------------------------------
+        | LIVE CACHE (5 minutes)
+        |--------------------------------------------------------------------------
+        */
+        $liveCacheKey = "live_crane_{$crane->id}";
+
+        Cache::put($liveCacheKey, [
             'data' => $payload,
             'last_saved_time' => $now->toDateTimeString(),
-        ];
+        ], $now->addMinutes(5));
 
-        $key = "live_crane_{$crane->id}";
+        /*
+        |--------------------------------------------------------------------------
+        | DAILY ENERGY CACHE (resets at 00:00)
+        |--------------------------------------------------------------------------
+        */
+        $dailyCacheKey = "daily_power_crane_{$crane->id}";
 
-        // 4. Save to cache for Live.tsx
-        Cache::put($key, $cacheValue, now()->addMinutes(1));
+        // Seconds until midnight
+        $secondsUntilMidnight = $now->diffInSeconds($now->copy()->endOfDay());
 
-        // 5. ALSO SAVE TO HISTORY TABLE
+        // Get existing daily cache or initialize
+        $daily = Cache::get($dailyCacheKey, [
+            'mh_kwh' => 0,
+            'ct_kwh' => 0,
+            'lt_kwh' => 0,
+            'ah_kwh' => 0,
+            'total_kwh' => 0,
+            'date' => $now->toDateString(),
+        ]);
+
+        // Incremental values from API
+        $mh = (float) ($payload['MH_Power_Consumption'] ?? 0);
+        $ct = (float) ($payload['CT_Power_Consumption'] ?? 0);
+        $lt = (float) ($payload['LT_Power_Consumption'] ?? 0);
+        $ah = (float) ($payload['AH_Power_Consumption'] ?? 0);
+
+        // Accumulate
+        $daily['mh_kwh'] += $mh;
+        $daily['ct_kwh'] += $ct;
+        $daily['lt_kwh'] += $lt;
+        $daily['ah_kwh'] += $ah;
+        $daily['total_kwh'] += ($mh + $ct + $lt + $ah);
+
+        // Save daily cache until midnight
+        Cache::put($dailyCacheKey, $daily, $secondsUntilMidnight);
+
+        /*
+        |--------------------------------------------------------------------------
+        | HISTORY TABLE (raw payload)
+        |--------------------------------------------------------------------------
+        */
         CraneHistory::create([
             'crane_id' => $crane->id,
             'recorded_at' => $now,
             'data' => $payload,
         ]);
 
+
+        /*
+        |--------------------------------------------------------------------------
+        | FAULT CODE DETECTION (ALTIVAR)
+        |--------------------------------------------------------------------------
+        */
+
+        $faultFields = [
+            'MH' => 'MH_Altivar_fault_code',
+            'CT' => 'CT_Altivar_fault_code',
+            'LT' => 'LT_Altivar_fault_code',
+            'AH' => 'AH_Altivar_fault_code',
+        ];
+
+        foreach ($faultFields as $motion => $field) {
+            if (!isset($payload[$field])) {
+                continue;
+            }
+
+            $faultCode = (int) $payload[$field];
+
+            // Only accept 1–50
+            if ($faultCode < 1 || $faultCode > 50) {
+                continue;
+            }
+
+            // Prevent duplicate spam (same fault within 5 minutes)
+            $recent = CraneFault::where('crane_id', $crane->id)
+                ->where('motion', $motion)
+                ->where('fault_code', $faultCode)
+                ->where('occurred_at', '>=', now()->subMinutes(5))
+                ->exists();
+
+            if ($recent) {
+                continue;
+            }
+
+            CraneFault::create([
+                'crane_id' => $crane->id,
+                'motion' => $motion,
+                'fault_code' => $faultCode,
+                'occurred_at' => now(),
+            ]);
+        }
+
         return response()->json([
             'message' => 'Data received',
             'crane_id' => $crane->id,
         ]);
     }
+
 }

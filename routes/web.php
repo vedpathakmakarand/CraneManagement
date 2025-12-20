@@ -63,6 +63,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
 
     Route::get('/cranes', [CraneController::class, 'index'])->name('cranes.index');
     Route::get('/cranes/{crane}/live', [CraneController::class, 'livePage'])->name('cranes.live');
+    Route::get('/cranes/{crane}/live-drive-data', [CraneController::class, 'liveDriveDataPage'])->name('cranes.live-drive-data');
     Route::get('/cranes/{crane}/history', [CraneController::class, 'historyPage'])->name('cranes.history');
 
     Route::get('/manage-cranes', function () {

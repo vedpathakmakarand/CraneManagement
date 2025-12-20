@@ -10,3 +10,5 @@ Artisan::command('inspire', function () {
 
 
 Schedule::command(SaveLiveData::class)->everyMinute();
+Schedule::command('cranes:save-daily-power')->dailyAt('23:55');
+
